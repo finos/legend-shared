@@ -79,6 +79,11 @@ public class LocalAssetServlet extends AssetServlet
     return shouldCache;
   }
 
+  private boolean isTextType(String contentType)
+  {
+    return contentType != null && contentType.regionMatches(true, 0, "text/", 0, "text/".length());
+  }
+
   private String getPath(HttpServletRequest req)
   {
     final StringBuilder builder = new StringBuilder(req.getServletPath());
@@ -121,9 +126,12 @@ public class LocalAssetServlet extends AssetServlet
 
       resp = new HttpServletResponseWrapper(resp)
       {
+        private String contentType;
+
         @Override
         public void setContentType(String contentType)
         {
+          this.contentType = contentType;
           super.setContentType(contentType);
           if (!shouldCacheContentType(contentType))
           {
@@ -131,6 +139,18 @@ public class LocalAssetServlet extends AssetServlet
             cacheControl.setMustRevalidate(true);
             cacheControl.setNoCache(true);
             this.addHeader(HttpHeaders.CACHE_CONTROL, cacheControl.toString());
+          }
+        }
+
+        // AssetServlet sets the default charset on every asset, so .wasm went out as
+        // "application/wasm;charset=utf-8", which WebAssembly.compileStreaming rejects.
+        // Only text types take a charset, as in Dropwizard 1.x.
+        @Override
+        public void setCharacterEncoding(String charset)
+        {
+          if (isTextType(this.contentType))
+          {
+            super.setCharacterEncoding(charset);
           }
         }
       };
