@@ -28,6 +28,14 @@ public class ConstraintKerberosClient extends DirectKerberosClient
   @JsonProperty
   private String keyTabLocation;
 
+  public ConstraintKerberosClient()
+  {
+    // The delegated credential cannot be serialized, so a session copy of the profile is always expired.
+    // pac4j reads it over the request's live profile, drops it, and validates the same SPNEGO token again,
+    // which the replay cache rejects.
+    setSaveProfileInSession(false);
+  }
+
   @Override
   protected void internalInit(boolean forceReinit)
   {
