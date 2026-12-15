@@ -21,6 +21,10 @@ import org.finos.legend.server.pac4j.hazelcaststore.HazelcastSessionStore;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.ietf.jgss.GSSCredential;
+import org.ietf.jgss.GSSException;
+import org.pac4j.core.profile.ProfileManager;
+import org.pac4j.core.profile.UserProfile;
 import org.pac4j.core.util.Pac4jConstants;
 import org.pac4j.jee.context.JEEContext;
 import org.pac4j.jee.context.session.JEESessionStore;
@@ -34,6 +38,9 @@ import javax.security.auth.kerberos.KerberosTicket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
@@ -41,6 +48,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class KerberosProfileHazelcastSessionStoreTest
 {
@@ -95,6 +104,64 @@ public class KerberosProfileHazelcastSessionStoreTest
                 retrievedProfile.getSubject().getPrincipals(KerberosPrincipal.class).iterator().next().getName());
         assertEquals(1, retrievedProfile.getSubject().getPrivateCredentials(KerberosTicket.class).size());
         assertFalse(retrievedProfile.isExpired());
+    }
+
+    @Test
+    public void profileWithoutTicketDoesNotCorruptTheRestOfTheSession()
+    {
+        // Constrained delegation leaves no KerberosTicket in the subject
+        Subject subject = new Subject();
+        subject.getPrincipals().add(new KerberosPrincipal("user@REALM"));
+        KerberosProfile profile = new KerberosProfile(subject, null);
+        profile.setId("testKerberosUser");
+        Map<String, Object> profiles = new LinkedHashMap<>();
+        profiles.put("ConstraintKerberosClient", profile);
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        JEEContext context = new JEEContext(new MockHttpServletRequest(), response);
+        store.set(context, Pac4jConstants.USER_PROFILES, profiles);
+        store.set(context, "OidcClient#state", "state");
+        store.set(context, "OidcClient#nonce", "nonce");
+        store.set(context, Pac4jConstants.REQUESTED_URL, "https://host/api/auth/login");
+
+        MockHttpServletRequest nextRequest = new MockHttpServletRequest();
+        nextRequest.setCookies(SessionStoreTestUtil.responseCookies(response));
+        JEEContext nextContext = new JEEContext(nextRequest, new MockHttpServletResponse());
+
+        assertEquals(Optional.of("state"), store.get(nextContext, "OidcClient#state"));
+        KerberosProfile retrievedProfile = (KerberosProfile) ((Map<?, ?>) store.get(nextContext, Pac4jConstants.USER_PROFILES).get()).get("ConstraintKerberosClient");
+        assertEquals("testKerberosUser", retrievedProfile.getId());
+        assertTrue(retrievedProfile.getSubject().getPrivateCredentials(KerberosTicket.class).isEmpty());
+    }
+
+    @Test
+    public void constrainedProfileOutlivesTheSessionReadInTheRequestThatCreatedIt() throws GSSException
+    {
+        ConstraintKerberosClient client = new ConstraintKerberosClient();
+        // As LegendPac4jBundle does for a direct client that leaves the flag unset
+        if (client.getSaveProfileInSession() == null)
+        {
+            client.setSaveProfileInSession(true);
+        }
+
+        // Constrained delegation: no ticket, the delegated credential in the public credentials
+        GSSCredential delegated = mock(GSSCredential.class);
+        when(delegated.getRemainingLifetime()).thenReturn(3600);
+        Subject subject = new Subject();
+        subject.getPrincipals().add(new KerberosPrincipal("user@REALM"));
+        subject.getPublicCredentials().add(delegated);
+        KerberosProfile profile = new KerberosProfile(subject, null);
+        profile.setId("testKerberosUser");
+        profile.setClientName(client.getName());
+
+        JEEContext context = new JEEContext(new MockHttpServletRequest(), new MockHttpServletResponse());
+        ProfileManager manager = new ProfileManager(context, store);
+        manager.save(client.getSaveProfileInSession(context, profile), profile, false);
+
+        // pac4j reads the session copy over this request's, and the session copy has lost the credential
+        List<UserProfile> profiles = manager.getProfiles();
+        assertEquals(1, profiles.size());
+        assertEquals("testKerberosUser", profiles.get(0).getId());
     }
 
     private static KerberosTicket createTicket(Instant start, Instant end)

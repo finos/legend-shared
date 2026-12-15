@@ -90,15 +90,9 @@ public class KerberosProfile extends org.pac4j.kerberos.profile.KerberosProfile
     {
         super.readExternal(in);
         KerberosPrincipal principal = new KerberosPrincipal(in.readUTF());
-       try
-       {
-           KerberosTicket tgt = (KerberosTicket)in.readObject();
-           subject = new Subject(true, Collections.singleton(principal), Collections.emptySet(), Collections.singleton(tgt));
-       }
-       catch (IOException ioException)
-       {
-           subject = new Subject(true, Collections.singleton(principal), Collections.emptySet(), Collections.emptySet());
-       }
+        KerberosTicket tgt = (KerberosTicket) in.readObject();
+        subject = new Subject(true, Collections.singleton(principal), Collections.emptySet(),
+                tgt == null ? Collections.emptySet() : Collections.singleton(tgt));
     }
 
     @Override
@@ -106,10 +100,10 @@ public class KerberosProfile extends org.pac4j.kerberos.profile.KerberosProfile
     {
         super.writeExternal(out);
         out.writeUTF(subject.getPrincipals().iterator().next().getName());
-        if (!getKerberosTicketsFromSubject().isEmpty())
-        {
-            out.writeObject(getKerberosTicketsFromSubject().iterator().next());
-        }
+        // Always written, null without a ticket (constrained delegation has none): Hazelcast gives readExternal
+        // a stream with no end-of-data marker, so reading an absent ticket would consume the next value's bytes.
+        Set<KerberosTicket> tickets = getKerberosTicketsFromSubject();
+        out.writeObject(tickets.isEmpty() ? null : tickets.iterator().next());
     }
 
     @Override
